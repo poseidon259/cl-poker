@@ -3,14 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#10242c">
+<meta name="theme-color" content="#131b17">
 <title>Bàn Poker</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%23f2b544'/><circle cx='16' cy='16' r='9' fill='%2310242c'/></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%23e3bf78'/><circle cx='16' cy='16' r='9' fill='%23131b17'/></svg>">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/app.js"></script>
 </head>
 <body>
 <main id="home" hidden>
+  <div id="fan" aria-hidden="true"></div>
   <h1>Chơi poker với bạn bè</h1>
   <p>Tạo bàn, gửi link, chơi ngay trên trình duyệt. Tối đa 6 người, chip ảo, không cần tài khoản.</p>
   <form id="create">
@@ -36,9 +37,12 @@
   <header>
     <span id="info"></span>
     <button id="invite">Mời bạn</button>
-    <button id="results">Kết quả</button>
-    <button id="sit" hidden></button>
-    <button id="leave" hidden>Rời bàn</button>
+    <button id="menu-open" aria-label="Menu" aria-expanded="false" aria-controls="menu"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
+    <div id="menu" hidden>
+      <button id="results">Kết quả và lịch sử</button>
+      <button id="sit" hidden></button>
+      <button id="leave" hidden>Rời bàn</button>
+    </div>
   </header>
   <div id="offline" role="status" hidden>Mất kết nối, đang vào lại…</div>
   <section id="stage" aria-label="Bàn chơi">
@@ -49,6 +53,7 @@
       <div id="message" aria-live="polite"></div>
     </div>
     <div id="seats"></div>
+    <div id="fx" aria-hidden="true"></div>
     <button id="chat-open" aria-expanded="false" aria-controls="chat">Chat <b id="unread" hidden></b></button>
     <button id="peek" hidden></button>
   </section>
@@ -69,14 +74,21 @@
     <div id="notice" hidden><p></p><button class="primary"></button></div>
     <div id="actions" hidden>
       <div id="sizing">
-        <button data-size="half">½ pot</button>
-        <button data-size="pot">Pot</button>
-        <button data-size="max">All-in</button>
-        <input id="amount-range" type="range" step="1" aria-label="Mức cược">
-        <input id="amount" type="number" inputmode="numeric" aria-label="Mức cược, nhập số">
+        <div id="presets">
+          <button data-size="min">Tối thiểu</button>
+          <button data-size="half">½ pot</button>
+          <button data-size="pot">Pot</button>
+          <button data-size="max">All-in</button>
+          <button id="custom">Khác</button>
+        </div>
+        <div id="exact" hidden>
+          <input id="amount-range" type="range" step="1" aria-label="Mức cược">
+          <input id="amount" type="number" inputmode="numeric" aria-label="Mức cược, nhập số">
+          <button id="exact-done">Xong</button>
+        </div>
       </div>
       <div id="buttons">
-        <button id="fold">Bỏ bài</button>
+        <button id="fold">Bỏ</button>
         <button id="call"></button>
         <button id="raise" class="primary"></button>
       </div>

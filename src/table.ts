@@ -1,10 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
 import { type TableConfig, isToken } from "./config";
+import { handHint } from "./engine/hint";
 import {
   type Action,
   type HandState,
   IllegalActionError,
   applyAction,
+  legalActions,
   startHand,
   timeoutAction,
   viewFor,
@@ -76,7 +78,20 @@ interface HistoryItem {
   }[];
 }
 
+/** Hành động gần nhất, để giao diện diễn lại. */
+interface LastAction {
+  turn: number;
+  id: string;
+  kind: "fold" | "check" | "call" | "bet" | "raise";
+  /** Số chip vừa bỏ thêm. */
+  put: number;
+  /** Tổng cược trong vòng sau hành động. */
+  to: number;
+  allIn: boolean;
+}
+
 interface TableState {
+  last: LastAction | null;
   accounts: Account[];
   /** BÍ MẬT: token của chủ bàn, người được bấm bắt đầu. */
   hostToken: string | null;
@@ -136,6 +151,7 @@ export class PokerTable extends DurableObject<Env> {
         // Bàn được lưu từ phiên bản chưa có chat và chủ bàn.
         this.state.chat ??= [];
         this.state.showCards ??= {};
+        this.state.last ??= null;
         this.state.accounts ??= this.state.seats.flatMap((s) =>
           s
             ? [{ token: s.token, seatId: s.id, name: s.name, bought: this.state!.config.startingStack, stack: s.stack, hands: 0, wins: 0 }]
@@ -156,6 +172,7 @@ export class PokerTable extends DurableObject<Env> {
       started: false,
       chat: [],
       showCards: {},
+      last: null,
       accounts: [],
       seats: Array<Seat | null>(SEATS).fill(null),
       hand: null,
@@ -375,9 +392,26 @@ export class PokerTable extends DurableObject<Env> {
   }
 
   private act(t: TableState, id: string, action: Action): void {
-    const before = t.hand!.board.length;
-    t.hand = applyAction(t.hand!, id, action);
-    this.afterHandChange(t, before);
+    const h = t.hand!;
+    const next = applyAction(h, id, action);
+    const p = h.players.find((x) => x.id === id)!;
+    const to =
+      action.type === "raise"
+        ? action.to
+        : action.type === "call"
+          ? p.streetBet + legalActions(h)!.callAmount
+          : p.streetBet;
+    const put = to - p.streetBet;
+    t.last = {
+      turn: t.turn + 1,
+      id,
+      kind: action.type === "raise" && h.currentBet === 0 ? "bet" : action.type,
+      put,
+      to,
+      allIn: put > 0 && put === p.stack,
+    };
+    t.hand = next;
+    this.afterHandChange(t, h.board.length);
   }
 
   private timeout(t: TableState): void {
@@ -407,6 +441,7 @@ export class PokerTable extends DurableObject<Env> {
     t.buttonSeat = seats.find((i) => i > t.buttonSeat) ?? seats[0];
     t.handNo++;
     t.showCards = {};
+    t.last = null;
     t.handNames = Object.fromEntries(seats.map((i) => [t.seats[i]!.id, t.seats[i]!.name]));
     t.hand = startHand({
       players: seats.map((i) => ({ id: t.seats[i]!.id, stack: t.seats[i]!.stack })),
@@ -555,6 +590,7 @@ export class PokerTable extends DurableObject<Env> {
     const now = Date.now();
     const you = token ? t.seats.findIndex((s) => s?.token === token) : -1;
     const h = t.hand ? viewFor(t.hand, t.seats[you]?.id ?? null) : null;
+    const mine = t.hand?.players.find((p) => p.id === t.seats[you]?.id);
     const name = (id: string) => t.handNames[id] ?? "?";
     return {
       type: "state",
@@ -608,12 +644,14 @@ export class PokerTable extends DurableObject<Env> {
       hand: h && {
         no: t.handNo,
         turn: t.turn,
+        last: t.last,
         buttonSeat: t.buttonSeat,
         board: h.board,
         done: h.street === "done",
         pot: h.players.reduce((sum, p) => sum + p.totalBet, 0),
         currentBet: h.currentBet,
         legal: h.legal,
+        hint: mine && !mine.folded ? handHint(mine.hole, h.board) : null,
         result: h.result && {
           refund: h.result.refund,
           pots: h.result.pots.map((p) => ({

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseCards, shuffledDeck } from "../src/engine/cards";
 import { bestHand, categoryOf, score5 } from "../src/engine/evaluate";
+import { handHint } from "../src/engine/hint";
 import {
   type Action,
   type HandState,
@@ -62,6 +63,20 @@ describe("xếp hạng bài", () => {
     expect(sc("As Ks Qs Js Ts 2d 2c")).toBe(sc("Ah Kh Qh Jh Th 9h 8h"));
     expect(sc("As Ad Kc Kh Qd Qc Jh")).toBe(sc("As Ad Kc Kh Qd"));
   });
+});
+
+it("gợi ý bài đang có và bài đang chờ", () => {
+  const h = (hole: string, board = "") => handHint(parseCards(hole), board ? parseCards(board) : []);
+  expect(h("As Ks")).toEqual({ category: "high-card", rank: 14, flushDraw: false, straightDraw: false });
+  expect(h("7s 7d")).toMatchObject({ category: "pair", rank: 7 });
+  expect(h("As Ks", "Ts 7s Kh")).toEqual({ category: "pair", rank: 13, flushDraw: true, straightDraw: false });
+  expect(h("9s 8d", "7h 6c Kd")).toMatchObject({ straightDraw: true, flushDraw: false });
+  expect(h("As 2d", "3h 4c Kd")).toMatchObject({ straightDraw: true });
+  // Bài chờ nằm hết trên bàn thì không tính là của mình.
+  expect(h("2s 2d", "9h Th Jh Qh")).toMatchObject({ straightDraw: false, flushDraw: false });
+  expect(h("As Ks", "Qs Js 2s")).toMatchObject({ category: "flush", flushDraw: false, straightDraw: false });
+  expect(h("As Ks", "Ts 7s Kh 2d 3c")).toMatchObject({ flushDraw: false });
+  expect(h("9s 9d", "9h Kc Kd")).toMatchObject({ category: "full-house", rank: null });
 });
 
 it("bộ bài đủ 52 lá khác nhau", () => {
