@@ -18,9 +18,15 @@
     <fieldset>
       <legend>Mức blind</legend>
       <div class="choices">
-        <label><input type="radio" name="blind" value="1"><span>1/2</span></label>
-        <label><input type="radio" name="blind" value="2"><span>2/4</span></label>
-        <label><input type="radio" name="blind" value="5" checked><span>5/10</span></label>
+        <label><input type="radio" name="blind" value="2"><span>1/2</span></label>
+        <label><input type="radio" name="blind" value="4"><span>2/4</span></label>
+        <label><input type="radio" name="blind" value="10" checked><span>5/10</span></label>
+        <label><input type="radio" name="blind" value="custom"><span>Khác</span></label>
+      </div>
+      <div id="custom-blind" hidden>
+        <label for="bb">Big blind</label>
+        <input id="bb" type="number" inputmode="numeric" min="2" max="10000" step="1" value="20" required disabled>
+        <small id="bb-note"></small>
       </div>
     </fieldset>
     <div>

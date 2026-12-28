@@ -37,8 +37,9 @@ input { min-height: 44px; border: 1px solid var(--line); border-radius: 8px; bac
 #create fieldset { border: 0; padding: 0; min-width: 0; }
 #create legend, #create label[for] { display: block; margin-bottom: 6px; padding: 0; }
 #create small { display: block; margin-top: 6px; color: var(--muted); font-size: 14px; }
-#stack { width: 100%; }
-.choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+#stack, #bb { width: 100%; }
+.choices { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+#custom-blind { margin-top: 14px; }
 .choices label { position: relative; }
 .choices input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .choices span { display: grid; place-content: center; min-height: 48px; border: 2px solid var(--line); border-radius: 8px; font-weight: 700; }

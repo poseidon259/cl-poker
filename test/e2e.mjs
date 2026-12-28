@@ -101,9 +101,9 @@ class Client {
   }
   close() { this.ws.close(); }
 }
-const post = (smallBlind, startingStack, token) =>
-  fetch(BASE + "/api/tables", { method: "POST", body: JSON.stringify({ smallBlind, startingStack, token }) });
-const newTable = async (sb = 5, stack = 1000) => (await (await post(sb, stack)).json()).id;
+const post = (bigBlind, startingStack, token) =>
+  fetch(BASE + "/api/tables", { method: "POST", body: JSON.stringify({ bigBlind, startingStack, token }) });
+const newTable = async (bb = 10, stack = 1000) => (await (await post(bb, stack)).json()).id;
 const chips = (s) => s.seats.reduce((a, x) => a + (x?.stack ?? 0), 0) + (s.hand && !s.hand.done ? s.hand.pot : 0);
 const seated = async (table, names, start = true) => {
   const c = await Promise.all(names.map(async (n) => (await new Client(table, n).connect()).join()));
@@ -125,21 +125,21 @@ try {
     ok("bàn không tồn tại bị từ chối");
   }
   {
-    for (const [sb, stack] of [[3, 1000], [5, 99], [1, 1e7], [1, 200.5], ["5", 1000], [undefined, undefined]])
+    for (const [sb, stack] of [[1, 1000], [0, 1000], [-10, 1000], [2.5, 1000], [10, 99], [10001, 1e6], [2, 1e7], [2, 200.5], ["10", 1000], [undefined, undefined]])
       assert.equal((await post(sb, stack)).status, 400);
-    for (const [sb, stack] of [[1, 200], [2, 777], [5, 5000]]) {
-      const [a, b] = await seated(await newTable(sb, stack), ["An", "Bình"]);
+    for (const [bb, sb, stack] of [[2, 1, 200], [4, 2, 777], [10, 5, 5000], [25, 12, 2500], [3, 1, 300], [10000, 5000, 1e6]]) {
+      const [a, b] = await seated(await newTable(bb, stack), ["An", "Bình"]);
       await a.until((s) => s.hand && !s.hand.done);
-      assert.deepEqual(a.s.blinds, [sb, sb * 2]);
-      assert.equal(a.s.hand.pot, sb * 3);
+      assert.deepEqual(a.s.blinds, [sb, bb]);
+      assert.equal(a.s.hand.pot, sb + bb);
       assert.equal(chips(a.s), stack * 2);
       a.close(); b.close();
     }
-    ok("blind 1/2, 2/4, 5/10 và chip ban đầu tùy chỉnh; cấu hình sai bị từ chối");
+    ok("blind có sẵn hoặc tự chọn, chip ban đầu tùy chỉnh; cấu hình sai bị từ chối");
   }
   {
     const host = new Client("", "Chủ");
-    const { id } = await (await post(5, 1000, host.token)).json();
+    const { id } = await (await post(10, 1000, host.token)).json();
     host.table = id;
     const [a, b] = await seated(id, ["An", "Bình"], false);
     await host.connect();

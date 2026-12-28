@@ -44,15 +44,31 @@ const tableId = location.pathname.match(/^\/t\/([a-z0-9]{12})$/)?.[1];
 
 // Chip ban đầu mặc định là 100 big blind, cho đến khi người dùng tự nhập số khác.
 let stackEdited = false;
-const smallBlind = () => +$("#create").elements.blind.value;
+const blindChoice = () => $("#create").elements.blind.value;
+const bigBlind = () => (blindChoice() === "custom" ? +$("#bb").value : +blindChoice());
 function updateStack() {
-  const bb = smallBlind() * 2;
+  const custom = blindChoice() === "custom";
+  $("#custom-blind").hidden = !custom;
+  $("#bb").disabled = !custom; // ô đang ẩn thì không kiểm tra
+  const bb = bigBlind();
+  const ok = Number.isInteger(bb) && bb >= 2 && bb <= 10000;
+  $("#bb-note").textContent = ok
+    ? `Mức blind ${fmt(Math.floor(bb / 2))}/${fmt(bb)}.`
+    : "Nhập số nguyên từ 2 đến 10.000.";
+  if (!ok) {
+    $("#stack-bb").textContent = "";
+    return;
+  }
   $("#stack").min = bb * 10;
   if (!stackEdited) $("#stack").value = bb * 100;
   $("#stack-bb").textContent =
     `Bằng ${fmt(Math.floor(+$("#stack").value / bb))} big blind. Tối thiểu ${fmt(bb * 10)} chip.`;
 }
-for (const r of $("#create").elements.blind) r.onchange = updateStack;
+for (const r of $("#create").elements.blind) r.onchange = () => {
+  updateStack();
+  if (blindChoice() === "custom") $("#bb").select();
+};
+$("#bb").oninput = updateStack;
 $("#stack").oninput = () => { stackEdited = true; updateStack(); };
 updateStack();
 
@@ -65,7 +81,7 @@ $("#create").onsubmit = async (e) => {
     const r = await fetch("/api/tables", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token, smallBlind: smallBlind(), startingStack: +$("#stack").value }),
+      body: JSON.stringify({ token, bigBlind: bigBlind(), startingStack: +$("#stack").value }),
     });
     if (!r.ok) throw new Error();
     location.href = "/t/" + (await r.json()).id;
@@ -330,7 +346,7 @@ function render() {
   const oldBets = drawn && !newHand ? drawn.bets : [];
   let delay = 0; // các bước nối tiếp nhau: cược, gom chip, mở bài
 
-  setText($("#info"), `Blind ${S.blinds.join("/")}`);
+  setText($("#info"), `Blind ${S.blinds.map(fmt).join("/")}`);
   setText($("#pot"), hand ? fmt(hand.pot) : "");
   $("#pot").classList.toggle("off", !hand);
 

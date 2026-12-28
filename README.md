@@ -32,7 +32,7 @@ npm run typecheck
 
 ## Tùy chỉnh
 
-- Blind và chip ban đầu: chọn khi tạo bàn. Thêm mức blind mới trong `src/config.ts` và `public/index.html`.
+- Blind và chip ban đầu: chọn khi tạo bàn. Giới hạn nằm trong `src/config.ts`; các mức có sẵn nằm trong `public/index.html`.
 - Chủ bàn (người tạo bàn) bấm Bắt đầu một lần. Nếu chủ bàn mất kết nối, người đang ngồi bấm thay được.
 - Thời gian mỗi lượt (`TURN_MS`) và thời gian nghỉ giữa các ván (`BETWEEN_HANDS_MS`): trong `wrangler.jsonc`.
 
