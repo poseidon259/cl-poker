@@ -34,7 +34,7 @@ async function stopServer() {
 
 class Client {
   constructor(table, name) {
-    Object.assign(this, { table, name, token: crypto.randomUUID(), chat: [], errors: [], auto: false, actions: 0 });
+    Object.assign(this, { table, name, token: crypto.randomUUID(), chat: [], history: [], errors: [], auto: false, actions: 0 });
   }
   async connect() {
     this.ws = new WebSocket(`${BASE.replace("http", "ws")}/api/tables/${this.table}/ws`);
@@ -43,9 +43,21 @@ class Client {
       const m = JSON.parse(e.data);
       if (m.type === "error") return this.errors.push(m.message);
       if (m.type === "chat") { assert(!e.data.includes(this.token)); this.chat = m.reset ? m.items : [...this.chat, ...m.items]; return; }
+      if (m.type === "history") {
+        assert(!e.data.includes(this.token));
+        for (const h of m.items) {
+          for (const p of h.players) p.hole.forEach((c, k) => assert(c === null || p.you || p.shown & (1 << k), "Lịch sử lộ bài"));
+          assert.equal(h.players.reduce((a, p) => a + p.net, 0), 0);
+        }
+        const nos = m.items.map((h) => h.no);
+        this.history = m.reset ? m.items : [...this.history.filter((h) => !nos.includes(h.no)), ...m.items];
+        return;
+      }
       this.s = m;
+      assert.equal(m.ledger.reduce((a, x) => a + x.net, 0), 0, "Lời/lỗ không cân");
       this.check(m, e.data);
       if (this.foldAll && m.hand?.legal) this.fold(m);
+      if (this.allIn && m.hand?.legal) this.shove(m);
       if (this.auto && m.hand?.legal) this.play(m);
     };
     this.send({ type: "hello", token: this.token });
@@ -56,10 +68,15 @@ class Client {
     assert(!raw.includes(this.token) && !raw.includes('"deck"') && !raw.includes('"token"'), "Lộ bí mật");
     const shown = new Set(m.hand?.result?.shown.map((x) => x.id));
     m.seats.forEach((s, i) => {
-      if (s?.hole && i !== m.you) assert(shown.has(s.id) || (s.showing && m.hand.done), "Lộ bài người khác");
+      if (s?.hole && i !== m.you && !shown.has(s.id))
+        s.hole.forEach((c, k) => assert(c === null || (m.hand.done && s.showing & (1 << k)), "Lộ bài người khác"));
     });
   }
   fold(m) { this.send({ type: "action", turn: m.hand.turn, action: { type: "fold" } }); }
+  shove(m) {
+    const { legal, turn } = m.hand;
+    this.send({ type: "action", turn, action: legal.raise ? { type: "raise", to: legal.raise.max } : { type: legal.canCheck ? "check" : "call" } });
+  }
   play(m) {
     const { legal, turn } = m.hand;
     const r = Math.random();
@@ -146,7 +163,7 @@ try {
     ok("chủ bàn bấm một lần, người vào sau tự được chia ở ván kế");
     a.auto = b.auto = late.auto = false;
     const errs = a.errors.length;
-    a.send({ type: "show" });
+    a.send({ type: "show", cards: 3 });
     if (!a.s.hand.done) await wait(() => a.errors.length > errs);
     // Mọi người bỏ bài (hết giờ) cho đến khi có người thắng mà không phải lật bài.
     for (const x of [host, a, b, late]) x.foldAll = true;
@@ -155,13 +172,22 @@ try {
     await a.until((s) => s.hand.no > n && s.hand.done && s.hand.result.shown.length === 0, 30000);
     const mine = a.s.seats[a.s.you].hole;
     assert.equal(b.s.seats[a.s.you].hole, null);
-    a.send({ type: "show" });
-    await b.until((s) => s.seats[a.s.you].showing);
+    a.send({ type: "show", cards: 2 });
+    await b.until((s) => s.seats[a.s.you].showing === 2);
+    assert.deepEqual(b.s.seats[a.s.you].hole, [null, mine[1]]);
+    const before = a.errors.length;
+    a.send({ type: "show", cards: 7 });
+    await wait(() => a.errors.length > before);
+    a.send({ type: "show", cards: 1 });
+    await b.until((s) => s.seats[a.s.you].showing === 3);
     assert.deepEqual(b.s.seats[a.s.you].hole, mine);
+    await wait(() => b.history.at(-1).players.some((p) => p.name === a.name && p.shown === 3));
+    assert.deepEqual(b.history.at(-1).players.find((p) => p.name === a.name).hole, mine);
+    assert(b.history.at(-1).players.every((p) => p.name === a.name || p.you || p.hole.every((c) => c === null)));
     assert(b.s.seats.every((s, i) => !s || i === a.s.you || i === b.s.you || s.hole === null));
     await b.until((s) => !s.hand.done);
     assert.equal(b.s.seats[a.s.you].hole, null);
-    ok("cho xem bài: chỉ khi ván kết thúc, chỉ lộ bài của người bấm, ván sau ẩn lại");
+    ok("cho xem bài: chỉ khi ván kết thúc, lật từng lá hoặc cả hai, chỉ lộ bài của người bấm, ván sau ẩn lại");
     for (const x of [host, a, b, late]) x.foldAll = false;
     host.send({ type: "leave" });
     await a.until((s) => s.hostSeat >= 0 && s.seats[s.hostSeat].name !== "Chủ", 20000);
@@ -200,6 +226,11 @@ try {
     clearInterval(rebuy);
     await sleep(100);
     assert.equal(chips(extra.s) % 1000, 0);
+    assert.equal(chips(extra.s), extra.s.ledger.reduce((a, x) => a + x.bought - x.returned, 0));
+    assert(extra.history.length >= 30 && extra.history.every((h) => h.players.every((p) => !p.you)));
+    const again = await new Client(t, "Xem").connect();
+    assert.equal(again.history.length, 30);
+    again.close();
     ok(`6 người chơi ${extra.s.hand.no} ván, ${c.reduce((a, x) => a + x.actions, 0)} hành động, chip khớp, không lộ bài`);
     [...c, extra].forEach((x) => x.close());
   }
@@ -241,6 +272,30 @@ try {
     await other.until((s) => s.seats.filter(Boolean).length === 1);
     assert.equal(other.s.hand.done, true);
     ok("rời bàn giữa ván thì bỏ bài, người còn lại thắng");
+    const left = now.s.ledger.find((x) => x.you);
+    assert(!left.seated && left.hands >= 1);
+    await now.join();
+    const back = now.s.ledger.find((x) => x.you);
+    assert.equal(now.s.seats[now.s.you].stack, left.stack);
+    assert.equal(back.net, left.net);
+    assert.equal(back.hands, left.hands);
+    assert.equal(back.bought, left.bought);
+    assert.equal(now.s.ledger.length, 2);
+    ok("rời bàn rồi vào lại: nhận đúng số chip còn lại, thống kê giữ nguyên, tổng lời/lỗ luôn bằng 0");
+    // Thua hết rồi rời bàn: vào lại vẫn 0 chip, phải bấm nhận thêm.
+    let loser = null;
+    now.auto = other.auto = false;
+    for (const x of [now, other]) x.allIn = true;
+    for (const x of [now, other]) x.send({ type: "sitOut", value: false });
+    for (const x of [now, other]) if (x.s.hand?.legal) x.shove(x.s);
+    await wait(() => (loser = [now, other].find((x) => x.s.hand?.done && x.s.seats[x.s.you]?.stack === 0)));
+    loser.send({ type: "leave" });
+    await loser.until((s) => s.you === null);
+    await loser.join();
+    assert.equal(loser.s.seats[loser.s.you].stack, 0);
+    loser.send({ type: "rebuy" });
+    await loser.until((s) => s.ledger.find((x) => x.you).bought === 2000);
+    ok("hết chip rồi rời bàn: vào lại vẫn 0 chip, nhận thêm thì được ghi vào sổ");
     now.close(); other.close();
   }
   {

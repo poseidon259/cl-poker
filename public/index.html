@@ -36,6 +36,7 @@
   <header>
     <span id="info"></span>
     <button id="invite">Mời bạn</button>
+    <button id="results">Kết quả</button>
     <button id="sit" hidden></button>
     <button id="leave" hidden>Rời bàn</button>
   </header>
@@ -59,7 +60,12 @@
         <button class="primary">Ngồi vào bàn</button>
       </div>
     </form>
-    <button id="show" hidden>Cho cả bàn xem bài</button>
+    <div id="show" hidden>
+      <span>Cho cả bàn xem</span>
+      <button data-show="1"></button>
+      <button data-show="2"></button>
+      <button data-show="3">Cả 2 lá</button>
+    </div>
     <div id="notice" hidden><p></p><button class="primary"></button></div>
     <div id="actions" hidden>
       <div id="sizing">
@@ -76,19 +82,32 @@
       </div>
     </div>
   </section>
-  <aside id="chat" aria-label="Chat" hidden>
-    <div id="chat-head"><b>Chat</b><button id="chat-turn" class="primary" hidden>Đến lượt bạn, về bàn</button><button id="chat-close">Đóng</button></div>
+  <aside id="chat" aria-label="Chat và kết quả" hidden>
+    <div id="chat-head">
+      <div id="tabs" role="tablist">
+        <button role="tab" data-tab="talk">Chat</button>
+        <button role="tab" data-tab="ledger">Lời/lỗ</button>
+        <button role="tab" data-tab="history">Lịch sử</button>
+      </div><button id="chat-close">Đóng</button>
+    </div>
+    <button id="chat-turn" class="primary" hidden>Đến lượt bạn, về bàn</button>
+    <div class="pane" id="ledger" role="tabpanel" tabindex="0" hidden>
+      <table><thead><tr><th>Người chơi</th><th>Đã nhận</th><th>Đang có</th><th>Lời/lỗ</th></tr></thead><tbody></tbody></table>
+    </div>
+    <ol class="pane" id="history" role="tabpanel" tabindex="0" hidden></ol>
+    <div id="talk" role="tabpanel">
     <ol id="chat-list" role="log" tabindex="0"></ol>
     <form id="chat-form" class="row">
       <input id="chat-text" maxlength="200" autocomplete="off" aria-label="Tin nhắn" placeholder="Nhắn cả bàn">
       <button class="primary">Gửi</button>
     </form>
+    </div>
   </aside>
   <div id="toast" role="alert" hidden></div>
 </div>
 
 <dialog id="leave-dialog">
-  <p>Rời bàn? Nếu đang trong ván, bài của bạn sẽ bị bỏ và số chip hiện có sẽ mất.</p>
+  <p>Rời bàn? Nếu đang trong ván, bài của bạn sẽ bị bỏ. Số chip còn lại được giữ, bạn vào lại bằng trình duyệt này là chơi tiếp.</p>
   <form method="dialog"><button value="no">Ở lại</button><button value="yes" class="primary">Rời bàn</button></form>
 </dialog>
 </body>

@@ -104,6 +104,7 @@ function connect() {
     const msg = JSON.parse(e.data);
     if (msg.type === "error") return toast(msg.message);
     if (msg.type === "chat") return onChat(msg);
+    if (msg.type === "history") return onHistory(msg);
     retry = 0;
     $("#offline").hidden = true;
     onState(msg);
@@ -174,7 +175,7 @@ $("#peek").onclick = () => {
   save("poker-hide", hideMine ? "1" : "0");
   render();
 };
-$("#show").onclick = () => send({ type: "show" });
+for (const b of document.querySelectorAll("[data-show]")) b.onclick = () => send({ type: "show", cards: +b.dataset.show });
 
 let drawnBoard = 0;
 function render() {
@@ -224,16 +225,17 @@ function render() {
 
     const hole = el("div", "hole");
     if (s.inHand && (playing || me || s.showing)) {
-      const isPublic = s.showing || !!hand.result?.shown.some((x) => x.id === s.id);
-      if (me && hideMine && !isPublic) hole.append(...[0, 1].map(() => {
-        const e = el("div", "card back" + (playing ? "" : " dim"));
-        e.setAttribute("role", "img");
-        e.setAttribute("aria-label", "Bài đang ẩn");
-        return e;
-      }));
-      else if (s.hole) hole.append(...s.hole.map((c) => {
+      const shown = hand.result?.shown.some((x) => x.id === s.id) ? 3 : s.showing;
+      if (s.hole) hole.append(...s.hole.map((c, k) => {
+        const isPublic = shown & (1 << k);
+        if (c === null || (me && hideMine && !isPublic)) {
+          const back = el("div", "card back" + (me ? "" : " small") + (playing ? "" : " dim"));
+          back.setAttribute("role", "img");
+          back.setAttribute("aria-label", "Bài úp");
+          return back;
+        }
         const e = playing ? dim(cardEl(c, !me), c) : cardEl(c, !me);
-        if (!playing && !s.showing) e.classList.add("dim");
+        if (!playing && !isPublic) e.classList.add("dim");
         return e;
       }));
       else if (!hand.done) hole.append(el("div", "card small back"), el("div", "card small back"));
@@ -267,6 +269,8 @@ function render() {
     if (s.bet > 0 && !hand.done) nodes.push(el("div", `bet ${pos}`, fmt(s.bet)));
   });
   $("#seats").replaceChildren(...nodes);
+  // Khi đang mở dần bài all-in, giữ nguyên bảng cũ để không lộ kết quả sớm.
+  if (!revealing) { renderLedger(); renderHistory(); }
   renderControls();
   tick();
 }
@@ -318,8 +322,18 @@ function renderControls() {
   $("#actions").hidden = !legal;
   $("#peek").hidden = !seat?.inHand;
   $("#peek").textContent = hideMine ? "Hiện bài" : "Ẩn bài";
-  $("#show").hidden = !(seat?.inHand && hand.done && !seat.showing &&
+  $("#show").hidden = !(seat?.inHand && hand.done && seat.showing !== 3 &&
     shownBoard >= hand.board.length && !hand.result.shown.some((x) => x.id === seat.id));
+
+  if (!$("#show").hidden) {
+    const [first, second, both] = document.querySelectorAll("[data-show]");
+    [first, second].forEach((b, k) => {
+      const c = seat.hole[k];
+      b.hidden = !!(seat.showing & (1 << k));
+      b.textContent = hideMine ? `Lá ${k + 1}` : RANKS[c >> 2] + SUITS[c & 3] + "\uFE0E";
+    });
+    both.hidden = seat.showing !== 0;
+  }
 
   let notice = null;
   if (seat && !legal) {
@@ -408,13 +422,78 @@ $("#invite").onclick = async () => {
   }
 };
 
+// ------------------------------------------------------------ lời/lỗ và lịch sử
+
+const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "") + fmt(Math.abs(n));
+const tone = (n) => (n > 0 ? "up" : n < 0 ? "down" : "");
+function renderLedger() {
+  const rows = [...S.ledger].sort((a, b) => b.net - a.net).map((a) => {
+    const tr = el("tr");
+    const name = el("td", "", a.name + (a.you ? " (bạn)" : ""));
+    name.append(el("small", "", `${a.hands} ván, thắng ${a.wins}${a.seated ? "" : ", đã rời bàn"}`));
+    const bought = el("td", "", fmt(a.bought));
+    if (a.returned) bought.append(el("small", "", `trả lại ${fmt(a.returned)}`));
+    tr.append(name, bought, el("td", "", fmt(a.stack)), el("td", tone(a.net), signed(a.net)));
+    return tr;
+  });
+  if (!rows.length) {
+    const td = el("td", "", "Chưa có ai vào bàn.");
+    td.colSpan = 4;
+    rows.push(el("tr"));
+    rows[0].append(td);
+  }
+  $("#ledger tbody").replaceChildren(...rows);
+}
+
+let history = [];
+let historyDirty = true;
+function onHistory({ reset, items }) {
+  const nos = new Set(items.map((x) => x.no));
+  history = reset ? items : [...history.filter((x) => !nos.has(x.no)), ...items].slice(-30);
+  historyDirty = true;
+  // Trạng thái bàn luôn đến ngay sau đó và sẽ vẽ lại danh sách.
+}
+function mini(cards) {
+  const e = el("span", "mini");
+  for (const c of cards) {
+    const suit = c & 3;
+    e.append(el("span", suit === 1 || suit === 2 ? "red" : "", RANKS[c >> 2] + SUITS[suit] + "\uFE0E"));
+  }
+  return e;
+}
+function renderHistory() {
+  if (!historyDirty) return;
+  historyDirty = false;
+  const items = history.toReversed().map((h) => {
+    const li = el("li");
+    const top = el("p", "top");
+    const at = new Date(h.at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+    top.append(el("span", "", `Ván ${h.no}, ${at}`), h.board.length ? mini(h.board) : el("span", "", "Chưa mở bài chung"));
+    const won = h.winners.length === 1
+      ? `${h.winners[0].name} thắng pot ${fmt(h.pot)}`
+      : h.winners.map((w) => `${w.name} nhận ${fmt(w.amount)}`).join(", ");
+    li.append(top, el("p", "won", won));
+    for (const p of [...h.players].sort((a, b) => b.net - a.net)) {
+      const row = el("p");
+      row.append(el("span", "who", p.name + (p.you ? " (bạn)" : "")));
+      row.append(el("span", "what", p.category ? CATEGORY[p.category] : p.folded ? "Bỏ bài" : ""));
+      const known = p.hole.filter((c) => c !== null);
+      if (known.length) row.append(mini(known));
+      row.append(el("span", "net " + tone(p.net), signed(p.net)));
+      li.append(row);
+    }
+    return li;
+  });
+  $("#history").replaceChildren(...(items.length ? items : [el("li", "", "Chưa có ván nào kết thúc.")]));
+}
+
 // ------------------------------------------------------------ chat
 
 const bubbles = new Map(); // id ghế -> tin nhắn vừa gửi, hiện cạnh người chơi
 const bubbleTimers = new Map();
 let unread = 0;
 let lastChatId = 0;
-const chatIsOpen = () => !$("#chat").hidden;
+const chatIsOpen = () => !$("#chat").hidden && !$("#talk").hidden;
 
 function onChat({ reset, items }) {
   const list = $("#chat-list");
@@ -448,18 +527,28 @@ function showUnread() {
   $("#unread").hidden = unread === 0;
   $("#unread").textContent = unread;
 }
+function showTab(tab) {
+  for (const b of document.querySelectorAll("#tabs button")) {
+    b.setAttribute("aria-selected", b.dataset.tab === tab);
+    $("#" + b.dataset.tab).hidden = b.dataset.tab !== tab;
+  }
+  // Nút Chat hiện lại khi khung đang mở ở mục khác, để vẫn thấy số tin chưa đọc.
+  toggleChat(true);
+}
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => showTab(b.dataset.tab);
+$("#results").onclick = () => showTab("ledger");
 function toggleChat(open) {
   $("#chat").hidden = !open;
-  $("#chat-open").hidden = open;
+  $("#chat-open").hidden = open && !$("#talk").hidden;
   $("#chat-open").setAttribute("aria-expanded", open);
   document.body.classList.toggle("chat-open", open);
-  if (open) {
+  if (chatIsOpen()) {
     unread = 0;
     showUnread();
     $("#chat-list").scrollTop = $("#chat-list").scrollHeight;
   }
 }
-$("#chat-open").onclick = () => { toggleChat(true); if (!$("#chat-form").hidden) $("#chat-text").focus(); };
+$("#chat-open").onclick = () => { showTab("talk"); if (!$("#chat-form").hidden) $("#chat-text").focus(); };
 $("#chat-close").onclick = () => { toggleChat(false); $("#chat-open").focus(); };
 $("#chat-turn").onclick = () => { toggleChat(false); $("#call").focus(); };
 $("#chat").onkeydown = (e) => { if (e.key === "Escape") $("#chat-close").click(); };
@@ -470,7 +559,7 @@ $("#chat-form").onsubmit = (e) => {
   send({ type: "chat", text });
   $("#chat-text").value = "";
 };
-if (matchMedia("(min-width: 1100px)").matches) toggleChat(true);
+if (matchMedia("(min-width: 1100px)").matches) showTab("talk");
 
 let toastTimer;
 function toast(text) {
