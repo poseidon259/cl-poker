@@ -34,7 +34,7 @@ async function stopServer() {
 
 class Client {
   constructor(table, name) {
-    Object.assign(this, { table, name, token: crypto.randomUUID(), states: [], errors: [], auto: false, actions: 0 });
+    Object.assign(this, { table, name, token: crypto.randomUUID(), chat: [], errors: [], auto: false, actions: 0 });
   }
   async connect() {
     this.ws = new WebSocket(`${BASE.replace("http", "ws")}/api/tables/${this.table}/ws`);
@@ -42,8 +42,10 @@ class Client {
     this.ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.type === "error") return this.errors.push(m.message);
+      if (m.type === "chat") { assert(!e.data.includes(this.token)); this.chat = m.reset ? m.items : [...this.chat, ...m.items]; return; }
       this.s = m;
       this.check(m, e.data);
+      if (this.foldAll && m.hand?.legal) this.fold(m);
       if (this.auto && m.hand?.legal) this.play(m);
     };
     this.send({ type: "hello", token: this.token });
@@ -54,9 +56,10 @@ class Client {
     assert(!raw.includes(this.token) && !raw.includes('"deck"') && !raw.includes('"token"'), "Lộ bí mật");
     const shown = new Set(m.hand?.result?.shown.map((x) => x.id));
     m.seats.forEach((s, i) => {
-      if (s?.hole && i !== m.you) assert(shown.has(s.id), "Lộ bài người khác");
+      if (s?.hole && i !== m.you) assert(shown.has(s.id) || (s.showing && m.hand.done), "Lộ bài người khác");
     });
   }
+  fold(m) { this.send({ type: "action", turn: m.hand.turn, action: { type: "fold" } }); }
   play(m) {
     const { legal, turn } = m.hand;
     const r = Math.random();
@@ -81,11 +84,17 @@ class Client {
   }
   close() { this.ws.close(); }
 }
-const post = (smallBlind, startingStack) =>
-  fetch(BASE + "/api/tables", { method: "POST", body: JSON.stringify({ smallBlind, startingStack }) });
+const post = (smallBlind, startingStack, token) =>
+  fetch(BASE + "/api/tables", { method: "POST", body: JSON.stringify({ smallBlind, startingStack, token }) });
 const newTable = async (sb = 5, stack = 1000) => (await (await post(sb, stack)).json()).id;
 const chips = (s) => s.seats.reduce((a, x) => a + (x?.stack ?? 0), 0) + (s.hand && !s.hand.done ? s.hand.pot : 0);
-const seated = (table, names) => Promise.all(names.map(async (n) => (await new Client(table, n).connect()).join()));
+const seated = async (table, names, start = true) => {
+  const c = await Promise.all(names.map(async (n) => (await new Client(table, n).connect()).join()));
+  await c[0].until((s) => s.readyCount === names.length);
+  if (start) c[0].send({ type: "start" });
+  return c;
+};
+const wait = async (f) => { for (let i = 0; !f(); i++) { assert(i < 500, "Chờ quá lâu: " + f); await sleep(10); } };
 const ok = (t) => console.log("  ✓", t);
 
 process.on("uncaughtException", async (e) => { console.error(e); try { process.kill(-server.pid, "SIGKILL"); } catch {} process.exit(1); });
@@ -110,6 +119,70 @@ try {
       a.close(); b.close();
     }
     ok("blind 1/2, 2/4, 5/10 và chip ban đầu tùy chỉnh; cấu hình sai bị từ chối");
+  }
+  {
+    const host = new Client("", "Chủ");
+    const { id } = await (await post(5, 1000, host.token)).json();
+    host.table = id;
+    const [a, b] = await seated(id, ["An", "Bình"], false);
+    await host.connect();
+    await a.until((s) => !s.canStart);
+    a.send({ type: "start" });
+    await wait(() => a.errors.length);
+    await host.join();
+    assert(host.s.canStart && host.s.hostSeat === host.s.you);
+    await sleep(800);
+    assert.equal(host.s.hand, null);
+    ok("không tự bắt đầu, người khác không bấm thay chủ bàn được");
+    host.close();
+    await a.until((s) => s.canStart);
+    await host.connect();
+    await a.until((s) => !s.canStart);
+    ok("chủ bàn mất kết nối thì người khác bấm được, vào lại thì lấy lại quyền");
+    host.send({ type: "start" });
+    await a.until((s) => s.hand?.no === 1 && s.seats.filter((x) => x?.inHand).length === 3);
+    const late = await (await new Client(id, "Muộn").connect()).join();
+    await late.until((s) => s.hand.no >= 2 && s.seats[s.you].inHand, 20000);
+    ok("chủ bàn bấm một lần, người vào sau tự được chia ở ván kế");
+    a.auto = b.auto = late.auto = false;
+    const errs = a.errors.length;
+    a.send({ type: "show" });
+    if (!a.s.hand.done) await wait(() => a.errors.length > errs);
+    // Mọi người bỏ bài (hết giờ) cho đến khi có người thắng mà không phải lật bài.
+    for (const x of [host, a, b, late]) x.foldAll = true;
+    for (const x of [host, a, b, late]) if (x.s.hand?.legal) x.fold(x.s);
+    const n = a.s.hand.no;
+    await a.until((s) => s.hand.no > n && s.hand.done && s.hand.result.shown.length === 0, 30000);
+    const mine = a.s.seats[a.s.you].hole;
+    assert.equal(b.s.seats[a.s.you].hole, null);
+    a.send({ type: "show" });
+    await b.until((s) => s.seats[a.s.you].showing);
+    assert.deepEqual(b.s.seats[a.s.you].hole, mine);
+    assert(b.s.seats.every((s, i) => !s || i === a.s.you || i === b.s.you || s.hole === null));
+    await b.until((s) => !s.hand.done);
+    assert.equal(b.s.seats[a.s.you].hole, null);
+    ok("cho xem bài: chỉ khi ván kết thúc, chỉ lộ bài của người bấm, ván sau ẩn lại");
+    for (const x of [host, a, b, late]) x.foldAll = false;
+    host.send({ type: "leave" });
+    await a.until((s) => s.hostSeat >= 0 && s.seats[s.hostSeat].name !== "Chủ", 20000);
+    ok("chủ bàn rời thì chuyển quyền");
+
+    a.send({ type: "chat", text: "  chào <b>mọi</b>\n người " });
+    await wait(() => b.chat.length === 1);
+    assert.equal(b.chat[0].text, "chào <b>mọi</b> người");
+    a.send({ type: "chat", text: "quá nhanh" });
+    b.send({ type: "chat", text: "ế".repeat(300) });
+    b.send({ type: "chat", text: "   " });
+    b.send({ type: "chat", text: { x: 1 } });
+    await wait(() => a.chat.length === 2);
+    const viewer = await new Client(id, "Khán giả").connect();
+    viewer.send({ type: "chat", text: "x" });
+    await wait(() => viewer.errors.length && viewer.chat.length === 2);
+    await sleep(200);
+    assert.equal([...a.chat[1].text].length, 200);
+    assert.equal(a.chat.length, 2);
+    ok("chat: gửi cả bàn, có lịch sử, giới hạn độ dài và tốc độ, khán giả chỉ đọc");
+    [a, b, late, viewer, host].forEach((x) => x.close());
   }
   {
     const t = await newTable();

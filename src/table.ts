@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { TableConfig } from "./config";
+import { type TableConfig, isToken } from "./config";
 import {
   type Action,
   type HandState,
@@ -13,6 +13,10 @@ import {
 const SEATS = 6;
 const MAX_SOCKETS = 60;
 const MISSED_LIMIT = 2;
+const CHAT_KEEP = 50;
+const CHAT_LENGTH = 200;
+const CHAT_GAP_MS = 500;
+const SHOW_MS = 3000;
 const EXPIRE_MS = 24 * 60 * 60 * 1000;
 
 interface Seat {
@@ -28,7 +32,22 @@ interface Seat {
   missedHandNo: number;
 }
 
+interface ChatItem {
+  id: number;
+  seatId: string;
+  name: string;
+  text: string;
+  at: number;
+}
+
 interface TableState {
+  /** BÍ MẬT: token của chủ bàn, người được bấm bắt đầu. */
+  hostToken: string | null;
+  /** Chủ bàn đã bấm bắt đầu. */
+  started: boolean;
+  chat: ChatItem[];
+  /** Những người tự lật bài cho cả bàn xem sau khi ván kết thúc. */
+  showing: string[];
   config: TableConfig;
   seats: (Seat | null)[];
   hand: HandState | null;
@@ -47,27 +66,48 @@ type ClientMessage =
   | { type: "join"; name: string }
   | { type: "action"; turn: number; action: Action }
   | { type: "sitOut"; value: boolean }
+  | { type: "start" }
+  | { type: "chat"; text: string }
+  | { type: "show" }
   | { type: "rebuy" }
   | { type: "leave" };
 
 class UserError extends Error {}
 
+/** Bỏ ký tự điều khiển, gộp khoảng trắng và cắt theo số ký tự. */
+const cleanText = (x: unknown, max: number): string =>
+  typeof x === "string"
+    ? [...x.replace(/[\p{Cc}\s]+/gu, " ").trim()].slice(0, max).join("").trim()
+    : "";
+
 /** Mỗi bàn là một Durable Object: nơi duy nhất giữ bài và quyết định kết quả. */
 export class PokerTable extends DurableObject<Env> {
   private state: TableState | null = null;
+  private lastChatAt = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
       this.state = (await ctx.storage.get<TableState>("state")) ?? null;
+      if (this.state) {
+        // Bàn được lưu từ phiên bản chưa có chat và chủ bàn.
+        this.state.chat ??= [];
+        this.state.showing ??= [];
+        this.state.started ??= this.state.handNo > 0;
+        this.state.hostToken ??= null;
+      }
     });
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  async create(config: TableConfig): Promise<void> {
+  async create(config: TableConfig, hostToken: string | null): Promise<void> {
     if (this.state) return;
     this.state = {
       config,
+      hostToken,
+      started: false,
+      chat: [],
+      showing: [],
       seats: Array<Seat | null>(SEATS).fill(null),
       hand: null,
       handNames: {},
@@ -144,9 +184,9 @@ export class PokerTable extends DurableObject<Env> {
 
   private handle(t: TableState, ws: WebSocket, msg: ClientMessage): void {
     if (msg.type === "hello") {
-      if (typeof msg.token !== "string" || !/^[\w-]{20,64}$/.test(msg.token))
-        throw new UserError("Phiên không hợp lệ");
+      if (!isToken(msg.token)) throw new UserError("Phiên không hợp lệ");
       ws.serializeAttachment({ token: msg.token });
+      this.send(ws, { type: "chat", reset: true, items: t.chat });
       return;
     }
     const token = this.tokenOf(ws);
@@ -172,6 +212,34 @@ export class PokerTable extends DurableObject<Env> {
         seat.sittingOut = msg.value === true;
         if (!seat.sittingOut) seat.missed = 0;
         break;
+      case "start":
+        if (t.started) return;
+        if (!this.canStart(t, token, this.onlineTokens()))
+          throw new UserError("Chỉ chủ bàn được bấm bắt đầu");
+        if (this.eligible(t).length < 2) throw new UserError("Cần ít nhất 2 người để bắt đầu");
+        t.started = true;
+        this.startNext(t);
+        break;
+      case "chat": {
+        const text = cleanText(msg.text, CHAT_LENGTH);
+        if (!text) return;
+        const now = Date.now();
+        if (now - (this.lastChatAt.get(seat.id) ?? 0) < CHAT_GAP_MS)
+          throw new UserError("Bạn nhắn hơi nhanh, chờ một chút");
+        this.lastChatAt.set(seat.id, now);
+        const item = { id: (t.chat.at(-1)?.id ?? 0) + 1, seatId: seat.id, name: seat.name, text, at: now };
+        t.chat = [...t.chat, item].slice(-CHAT_KEEP);
+        for (const w of this.sockets()) this.send(w, { type: "chat", reset: false, items: [item] });
+        break;
+      }
+      case "show":
+        if (!t.hand || t.hand.toAct !== null || !t.hand.players.some((p) => p.id === seat.id))
+          throw new UserError("Chỉ cho xem bài được khi ván vừa kết thúc");
+        if (t.showing.includes(seat.id)) return;
+        t.showing.push(seat.id);
+        // Chừa thời gian cho cả bàn kịp xem.
+        if (t.nextHandAt !== null) t.nextHandAt = Math.max(t.nextHandAt, Date.now() + SHOW_MS);
+        break;
       case "rebuy":
         if (seat.stack > 0 || this.inActiveHand(t, seat.id))
           throw new UserError("Chỉ nhận thêm chip khi đã hết chip");
@@ -180,6 +248,12 @@ export class PokerTable extends DurableObject<Env> {
         seat.missed = 0;
         break;
       case "leave":
+        if (token === t.hostToken) {
+          // Chuyển quyền chủ bàn, ưu tiên người đang kết nối.
+          const online = this.onlineTokens();
+          const rest = t.seats.filter((s) => s && s !== seat && !s.leaving);
+          t.hostToken = (rest.find((s) => online.has(s!.token)) ?? rest[0])?.token ?? null;
+        }
         if (this.inActiveHand(t, seat.id)) seat.leaving = true;
         else t.seats[index] = null;
         break;
@@ -195,10 +269,7 @@ export class PokerTable extends DurableObject<Env> {
       seat.missed = 0;
       return;
     }
-    const name =
-      typeof rawName === "string"
-        ? [...rawName.replace(/[\p{C}\s]+/gu, " ").trim()].slice(0, 16).join("").trim()
-        : "";
+    const name = cleanText(rawName, 16);
     if (!name) throw new UserError("Hãy nhập tên");
     if (t.seats.some((s) => s?.name.toLowerCase() === name.toLowerCase()))
       throw new UserError("Tên này đã có người dùng");
@@ -251,12 +322,18 @@ export class PokerTable extends DurableObject<Env> {
     return t.seats.flatMap((s, i) => (s && s.stack > 0 && !s.sittingOut && !s.leaving ? [i] : []));
   }
 
+  /** Chủ bàn được bắt đầu; nếu chủ bàn không kết nối thì ai đang ngồi cũng được. */
+  private canStart(t: TableState, token: string, online: Set<string>): boolean {
+    return token === t.hostToken || t.hostToken === null || !online.has(t.hostToken);
+  }
+
   private startNext(t: TableState): void {
     t.nextHandAt = null;
     const seats = this.eligible(t);
     if (seats.length < 2) return;
     t.buttonSeat = seats.find((i) => i > t.buttonSeat) ?? seats[0];
     t.handNo++;
+    t.showing = [];
     t.handNames = Object.fromEntries(seats.map((i) => [t.seats[i]!.id, t.seats[i]!.name]));
     t.hand = startHand({
       players: seats.map((i) => ({ id: t.seats[i]!.id, stack: t.seats[i]!.stack })),
@@ -297,7 +374,8 @@ export class PokerTable extends DurableObject<Env> {
       else if (seat.missed >= MISSED_LIMIT) this.act(t, id, timeoutAction(t.hand));
       else return;
     }
-    if (this.eligible(t).length < 2) t.nextHandAt = null;
+    if (t.seats.every((s) => s === null)) t.started = false;
+    if (!t.started || this.eligible(t).length < 2) t.nextHandAt = null;
     else t.nextHandAt ??= Date.now() + Number(this.env.BETWEEN_HANDS_MS);
   }
 
@@ -351,12 +429,17 @@ export class PokerTable extends DurableObject<Env> {
       you: you < 0 ? null : you,
       blinds: [t.config.smallBlind, t.config.bigBlind],
       startingStack: t.config.startingStack,
+      started: t.started,
+      hostSeat: t.hostToken === null ? -1 : t.seats.findIndex((s) => s?.token === t.hostToken),
+      canStart: !t.started && you >= 0 && this.canStart(t, token!, online),
+      readyCount: this.eligible(t).length,
       turnMs: Number(this.env.TURN_MS),
       deadlineIn: t.deadline === null ? null : Math.max(0, t.deadline - now),
       nextHandIn: t.nextHandAt === null ? null : Math.max(0, t.nextHandAt - now),
       seats: t.seats.map((s) => {
         if (!s) return null;
         const p = h?.players.find((x) => x.id === s.id);
+        const showing = !!p && t.showing.includes(s.id);
         return {
           id: s.id,
           name: s.name,
@@ -367,7 +450,8 @@ export class PokerTable extends DurableObject<Env> {
           inHand: !!p,
           folded: p?.folded ?? false,
           bet: p?.streetBet ?? 0,
-          hole: p?.hole ?? null,
+          showing,
+          hole: (showing ? t.hand!.players.find((x) => x.id === s.id)!.hole : p?.hole) ?? null,
           toAct: !!h && h.toAct !== null && h.players[h.toAct].id === s.id,
         };
       }),

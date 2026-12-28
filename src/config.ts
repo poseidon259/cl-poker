@@ -30,3 +30,6 @@ export function parseConfig(input: unknown): TableConfig | null {
     return null;
   return { smallBlind: sb, bigBlind, startingStack };
 }
+
+export const isToken = (x: unknown): x is string =>
+  typeof x === "string" && /^[\w-]{20,64}$/.test(x);

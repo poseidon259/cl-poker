@@ -67,7 +67,7 @@ $("#create").onsubmit = async (e) => {
     const r = await fetch("/api/tables", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ smallBlind: smallBlind(), startingStack: +$("#stack").value }),
+      body: JSON.stringify({ token, smallBlind: smallBlind(), startingStack: +$("#stack").value }),
     });
     if (!r.ok) throw new Error();
     location.href = "/t/" + (await r.json()).id;
@@ -103,6 +103,7 @@ function connect() {
     if (e.data === "pong") return;
     const msg = JSON.parse(e.data);
     if (msg.type === "error") return toast(msg.message);
+    if (msg.type === "chat") return onChat(msg);
     retry = 0;
     $("#offline").hidden = true;
     onState(msg);
@@ -166,6 +167,15 @@ function cardEl(card, small) {
   return e;
 }
 
+// Ẩn bài của mình trên màn hình này, phòng người ngồi cạnh nhìn thấy.
+let hideMine = load("poker-hide") === "1";
+$("#peek").onclick = () => {
+  hideMine = !hideMine;
+  save("poker-hide", hideMine ? "1" : "0");
+  render();
+};
+$("#show").onclick = () => send({ type: "show" });
+
 let drawnBoard = 0;
 function render() {
   const { hand, seats, you } = S;
@@ -213,10 +223,17 @@ function render() {
     if (s.sittingOut || (s.inHand && s.folded)) box.classList.add("out");
 
     const hole = el("div", "hole");
-    if (s.inHand && (playing || me)) {
-      if (s.hole) hole.append(...s.hole.map((c) => {
+    if (s.inHand && (playing || me || s.showing)) {
+      const isPublic = s.showing || !!hand.result?.shown.some((x) => x.id === s.id);
+      if (me && hideMine && !isPublic) hole.append(...[0, 1].map(() => {
+        const e = el("div", "card back" + (playing ? "" : " dim"));
+        e.setAttribute("role", "img");
+        e.setAttribute("aria-label", "Bài đang ẩn");
+        return e;
+      }));
+      else if (s.hole) hole.append(...s.hole.map((c) => {
         const e = playing ? dim(cardEl(c, !me), c) : cardEl(c, !me);
-        if (!playing) e.classList.add("dim");
+        if (!playing && !s.showing) e.classList.add("dim");
         return e;
       }));
       else if (!hand.done) hole.append(el("div", "card small back"), el("div", "card small back"));
@@ -226,16 +243,20 @@ function render() {
     const best = result?.shown.find((x) => x.id === s.id);
     const status = s.leaving ? "Đang rời bàn"
       : best ? CATEGORY[best.category]
+      : s.showing ? "Cho xem bài"
       : !s.online ? "Mất mạng"
       : s.sittingOut ? "Tạm nghỉ"
       : playing && stack === 0 ? "All-in"
       : s.inHand && s.folded ? "Bỏ bài"
-      : s.stack === 0 ? "Hết chip" : "";
+      : s.stack === 0 ? "Hết chip"
+      : !S.started && S.hostSeat === i ? "Chủ bàn" : "";
     if (status) plate.append(el("em", "", status));
     if (s.toAct) plate.append(el("div", "timer"));
     const wrap = el("div");
     wrap.style.cssText = "position:relative;width:100%";
     wrap.append(plate);
+    const bubble = bubbles.get(s.id);
+    if (bubble && !me) wrap.append(el("div", "bubble", bubble));
     if (hand && hand.buttonSeat === i) {
       const d = el("div", "dealer", "D");
       d.title = "Dealer";
@@ -273,8 +294,10 @@ function tick() {
   else if (hand?.done && hand.result && (S.nextHandIn === null || left(S.nextHandIn) > 1500)) text = resultText(hand.result);
   else if (hand && !hand.done) text = mine ? `Đến lượt bạn, còn ${Math.ceil(left(S.deadlineIn) / 1000)} giây` : "";
   else if (S.nextHandIn !== null) text = "Sắp chia bài…";
+  else if (!S.started && S.readyCount >= 2) text = S.canStart ? "Đã đủ người, bạn có thể bắt đầu" : "Đang chờ chủ bàn bắt đầu";
   else text = "Đang chờ thêm người chơi";
   setText($("#message"), text);
+  $("#chat-turn").hidden = !mine;
   document.title = mine ? "Đến lượt bạn!" : "Bàn Poker";
 }
 setInterval(tick, 200);
@@ -291,7 +314,12 @@ function renderControls() {
   $("#sit").hidden = !seat || seat.sittingOut || seat.stack === 0;
   $("#sit").textContent = "Tạm nghỉ";
   $("#join").hidden = !!seat;
+  $("#chat-form").hidden = !seat;
   $("#actions").hidden = !legal;
+  $("#peek").hidden = !seat?.inHand;
+  $("#peek").textContent = hideMine ? "Hiện bài" : "Ẩn bài";
+  $("#show").hidden = !(seat?.inHand && hand.done && !seat.showing &&
+    shownBoard >= hand.board.length && !hand.result.shown.some((x) => x.id === seat.id));
 
   let notice = null;
   if (seat && !legal) {
@@ -300,6 +328,9 @@ function renderControls() {
     else if (seat.stack === 0 && !active && shownBoard >= (hand?.board.length ?? 0))
       notice = ["Bạn đã hết chip.", `Nhận thêm ${fmt(S.startingStack)} chip`, { type: "rebuy" }];
     else if (seat.sittingOut) notice = ["Bạn đang tạm nghỉ.", "Chơi tiếp", { type: "sitOut", value: false }];
+    else if (S.canStart && S.readyCount >= 2)
+      notice = [`${S.readyCount} người đã vào bàn.`, "Bắt đầu", { type: "start" }];
+    else if (!S.started && S.readyCount >= 2) notice = ["Chủ bàn sẽ bấm bắt đầu khi đủ người."];
     else if (hand && !hand.done && !seat.inHand) notice = ["Bạn sẽ được chia bài ở ván sau."];
     else if (S.seats.filter(Boolean).length === 1) notice = ["Gửi link mời cho bạn bè để bắt đầu."];
   }
@@ -376,6 +407,70 @@ $("#invite").onclick = async () => {
     toast(location.href);
   }
 };
+
+// ------------------------------------------------------------ chat
+
+const bubbles = new Map(); // id ghế -> tin nhắn vừa gửi, hiện cạnh người chơi
+const bubbleTimers = new Map();
+let unread = 0;
+let lastChatId = 0;
+const chatIsOpen = () => !$("#chat").hidden;
+
+function onChat({ reset, items }) {
+  const list = $("#chat-list");
+  const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  const isFirstLoad = lastChatId === 0;
+  if (reset) list.replaceChildren();
+  for (const m of items) {
+    list.querySelector(".none")?.remove();
+    const li = el("li");
+    const time = el("time", "", new Date(m.at).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" }));
+    li.append(el("b", "", m.name), m.text, time);
+    list.append(li);
+    if (m.id > lastChatId) {
+      lastChatId = m.id;
+      const mine = S && S.you !== null && S.seats[S.you].id === m.seatId;
+      if (!chatIsOpen() && !mine && !(reset && isFirstLoad)) unread++;
+      if (!reset) showBubble(m);
+    }
+  }
+  if (!list.children.length) list.append(el("li", "none", "Chưa có tin nhắn."));
+  if (reset || atEnd) list.scrollTop = list.scrollHeight;
+  showUnread();
+}
+function showBubble({ seatId, text }) {
+  bubbles.set(seatId, text);
+  clearTimeout(bubbleTimers.get(seatId));
+  bubbleTimers.set(seatId, setTimeout(() => { bubbles.delete(seatId); if (S) render(); }, 5000));
+  if (S) render();
+}
+function showUnread() {
+  $("#unread").hidden = unread === 0;
+  $("#unread").textContent = unread;
+}
+function toggleChat(open) {
+  $("#chat").hidden = !open;
+  $("#chat-open").hidden = open;
+  $("#chat-open").setAttribute("aria-expanded", open);
+  document.body.classList.toggle("chat-open", open);
+  if (open) {
+    unread = 0;
+    showUnread();
+    $("#chat-list").scrollTop = $("#chat-list").scrollHeight;
+  }
+}
+$("#chat-open").onclick = () => { toggleChat(true); if (!$("#chat-form").hidden) $("#chat-text").focus(); };
+$("#chat-close").onclick = () => { toggleChat(false); $("#chat-open").focus(); };
+$("#chat-turn").onclick = () => { toggleChat(false); $("#call").focus(); };
+$("#chat").onkeydown = (e) => { if (e.key === "Escape") $("#chat-close").click(); };
+$("#chat-form").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("#chat-text").value.trim();
+  if (!text || ws?.readyState !== 1) return;
+  send({ type: "chat", text });
+  $("#chat-text").value = "";
+};
+if (matchMedia("(min-width: 1100px)").matches) toggleChat(true);
 
 let toastTimer;
 function toast(text) {
